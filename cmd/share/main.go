@@ -148,6 +148,13 @@ func cmdCreate(argv []string) {
 		fmt.Fprintf(os.Stderr, "error: %s is a directory, not a file\n", absPath)
 		os.Exit(1)
 	}
+	// Reject FIFOs, sockets, and device files: os.Open on a FIFO blocks until
+	// a writer connects (hanging the server's request goroutine forever),
+	// and device files like /dev/urandom never hit EOF.
+	if !info.Mode().IsRegular() {
+		fmt.Fprintf(os.Stderr, "error: %s is not a regular file (mode %s)\n", absPath, info.Mode())
+		os.Exit(1)
+	}
 
 	st := openStore(*dbPath)
 	defer st.Close()

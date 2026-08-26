@@ -70,6 +70,17 @@ func handleDownload(w http.ResponseWriter, r *http.Request, st *store.Store) {
 		return
 	}
 
+	// Stat before Open: os.Open on a FIFO blocks until a writer connects
+	// (tying up this goroutine forever), and device files like /dev/urandom
+	// never hit EOF once opened. A plain stat() never blocks, so checking
+	// Mode().IsRegular() here catches a path that got replaced by a
+	// FIFO/socket/device file since being shared, before Open can hang on it.
+	if fi, err := os.Stat(entry.FilePath); err != nil || !fi.Mode().IsRegular() {
+		log.Printf("stat file for token %s: not usable as a regular file (err=%v)", entry.Token, err)
+		http.NotFound(w, r)
+		return
+	}
+
 	f, err := os.Open(entry.FilePath)
 	if err != nil {
 		log.Printf("open file for token %s: %v", entry.Token, err)
@@ -78,12 +89,11 @@ func handleDownload(w http.ResponseWriter, r *http.Request, st *store.Store) {
 	}
 	defer f.Close()
 
-	// The path was a regular file when the link was issued, but it may have
-	// been replaced by a directory since (os.Open succeeds on directories
-	// too). Without this check, ServeContent would try to Seek/Read a
-	// directory handle and send a broken response after already writing a
-	// 200 with a bogus Content-Length.
-	if fi, err := f.Stat(); err != nil || fi.IsDir() {
+	// Re-check after Open in case the path was swapped for a directory in
+	// the narrow window between the Stat above and this Open (unlike a
+	// FIFO, os.Open never blocks on a directory, so it wouldn't be caught
+	// by the pre-Open stat's absence alone).
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		log.Printf("file for token %s is no longer a regular file: %v", entry.Token, err)
 		http.NotFound(w, r)
 		return
