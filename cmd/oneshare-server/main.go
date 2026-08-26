@@ -78,6 +78,17 @@ func handleDownload(w http.ResponseWriter, r *http.Request, st *store.Store) {
 	}
 	defer f.Close()
 
+	// The path was a regular file when the link was issued, but it may have
+	// been replaced by a directory since (os.Open succeeds on directories
+	// too). Without this check, ServeContent would try to Seek/Read a
+	// directory handle and send a broken response after already writing a
+	// 200 with a bogus Content-Length.
+	if fi, err := f.Stat(); err != nil || fi.IsDir() {
+		log.Printf("file for token %s is no longer a regular file: %v", entry.Token, err)
+		http.NotFound(w, r)
+		return
+	}
+
 	w.Header().Set("Content-Disposition", `attachment; filename="`+entry.FileName+`"`)
 	http.ServeContent(w, r, entry.FileName, time.Unix(entry.CreatedAt, 0), f)
 }
