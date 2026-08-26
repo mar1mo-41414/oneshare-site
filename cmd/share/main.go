@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,10 +144,11 @@ func cmdCreate(argv []string) {
 		os.Exit(1)
 	}
 
+	dlPath := fmt.Sprintf("/dl/%s/%s", entry.Token, url.PathEscape(entry.FileName))
 	if *baseURL != "" {
-		fmt.Printf("%s/dl/%s\n", trimSlash(*baseURL), entry.Token)
+		fmt.Printf("%s%s\n", trimSlash(*baseURL), dlPath)
 	} else {
-		fmt.Printf("/dl/%s\n", entry.Token)
+		fmt.Println(dlPath)
 		fmt.Fprintln(os.Stderr, "note: no base URL configured; pass --base-url or set ONESHARE_BASE_URL to print the full public link")
 	}
 	fmt.Fprintf(os.Stderr, "id: %d\n", entry.ID)

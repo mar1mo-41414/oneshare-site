@@ -47,8 +47,14 @@ func main() {
 }
 
 func handleDownload(w http.ResponseWriter, r *http.Request, st *store.Store) {
-	token := strings.TrimPrefix(r.URL.Path, "/dl/")
-	if token == "" || strings.Contains(token, "/") {
+	// Accept both /dl/<token> and /dl/<token>/<filename>. The optional
+	// trailing filename is purely cosmetic: plain `wget`/`curl -O` (no
+	// special flags, no Content-Disposition support) name the saved file
+	// after the last URL path segment, so embedding the real filename there
+	// makes those simple clients save it correctly without any options.
+	// The actual filename served always comes from the DB record below.
+	token, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/dl/"), "/")
+	if token == "" {
 		http.NotFound(w, r)
 		return
 	}

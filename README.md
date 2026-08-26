@@ -27,13 +27,18 @@ go build -o ~/.local/bin/oneshare-server ./cmd/oneshare-server
 
 ```bash
 share --base-url https://share.example.com ./video.mp4
-# => https://share.example.com/dl/<uuid>
+# => https://share.example.com/dl/<uuid>/video.mp4
 # => id: 1                         (stderr, revoke時に使う番号)
 # => expires: 2026-08-27T01:10:07Z (stderr)
 ```
 
 `--base-url` を省略した場合は `ONESHARE_BASE_URL` 環境変数を見る。どちらも無い場合は
-`/dl/<token>` のみ表示される(サーバー側の外部URLはCLIからは分からないため)。
+`/dl/<token>/<filename>` のみ表示される(サーバー側の外部URLはCLIからは分からないため)。
+
+URL末尾に元のファイル名が入っているのは飾りではなく実用上の理由がある。`wget` は
+`Content-Disposition` ヘッダを標準では見ず、URLの最後のパス部分をそのまま保存ファイル名に
+するため、ファイル名をURLに含めておくことで `wget URL` を追加オプション無しでそのまま
+実行しても正しいファイル名で保存される(`/dl/<token>` だけの旧形式URLも引き続き有効)。
 
 ### 共有中の一覧・即時失効
 
