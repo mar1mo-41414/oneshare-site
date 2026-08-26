@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"git.markun.f5.si/markun/oneshare-site/internal/store"
+	"github.com/mar1mo-41414/oneshare-site/internal/store"
 )
 
 func main() {

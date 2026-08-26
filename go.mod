@@ -1,4 +1,4 @@
-module git.markun.f5.si/markun/oneshare-site
+module github.com/mar1mo-41414/oneshare-site
 
 go 1.25.0
 
