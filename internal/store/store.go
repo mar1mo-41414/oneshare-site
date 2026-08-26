@@ -132,15 +132,17 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// Create issues a new token entry expiring TokenTTL from now.
-func (s *Store) Create(token, absFilePath string) (Entry, error) {
+// Create issues a new token entry expiring ttl from now (TokenTTL for the
+// default 24h link lifetime; callers may pass a shorter or longer ttl, e.g.
+// from `share --expire`).
+func (s *Store) Create(token, absFilePath string, ttl time.Duration) (Entry, error) {
 	now := time.Now().UTC()
 	e := Entry{
 		Token:     token,
 		FilePath:  absFilePath,
 		FileName:  filepath.Base(absFilePath),
 		CreatedAt: now.Unix(),
-		ExpiresAt: now.Add(TokenTTL).Unix(),
+		ExpiresAt: now.Add(ttl).Unix(),
 	}
 	res, err := s.db.Exec(
 		`INSERT INTO tokens (token, filepath, filename, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,

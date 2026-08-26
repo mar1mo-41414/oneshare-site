@@ -41,7 +41,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  share <file> [--base-url URL] [--db PATH]   issue a share link for <file>
+  share <file> [--base-url URL] [--expire DUR] [--db PATH]   issue a share link for <file> (DUR e.g. 1h, 10m, 90s; default 24h)
   share list [--db PATH]                      list currently active shares (absolute paths)
   share show <id> [--base-url URL] [--db PATH] reprint the URL for an id from "share list"
   share revoke <id> [--db PATH]                revoke a share immediately, by id from "share list"`)
@@ -121,11 +121,16 @@ func cmdCreate(argv []string) {
 	fs := flag.NewFlagSet("share", flag.ExitOnError)
 	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
 	baseURL := fs.String("base-url", os.Getenv("ONESHARE_BASE_URL"), "public base URL the server is reachable at (e.g. https://share.example.com); can also be set via ONESHARE_BASE_URL")
-	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true}))
+	expire := fs.Duration("expire", store.TokenTTL, "how long the link stays valid, e.g. 1h, 10m, 90s (default 24h)")
+	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true, "expire": true}))
 
 	args := fs.Args()
 	if len(args) != 1 {
 		usage()
+		os.Exit(1)
+	}
+	if *expire <= 0 {
+		fmt.Fprintf(os.Stderr, "error: --expire must be positive, got %s\n", expire)
 		os.Exit(1)
 	}
 
@@ -148,7 +153,7 @@ func cmdCreate(argv []string) {
 	defer st.Close()
 
 	token := uuid.NewString()
-	entry, err := st.Create(token, absPath)
+	entry, err := st.Create(token, absPath, *expire)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)

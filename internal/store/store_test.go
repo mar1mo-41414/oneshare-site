@@ -24,7 +24,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	defer st.Close()
 
-	entry, err := st.Create("tok1", target)
+	entry, err := st.Create("tok1", target, TokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +60,38 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 
+func TestCreateCustomTTL(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
+	target := filepath.Join(t.TempDir(), "payload.bin")
+	if err := os.WriteFile(target, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ttl := 5 * time.Minute
+	entry, err := st.Create("tokTTL", target, ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entry.ExpiresAt - entry.CreatedAt; got != int64(ttl.Seconds()) {
+		t.Fatalf("expected expiry %d seconds after creation, got %d", int64(ttl.Seconds()), got)
+	}
+
+	// valid just before the custom ttl elapses
+	if _, err := st.Lookup("tokTTL", time.Unix(entry.ExpiresAt-1, 0).UTC()); err != nil {
+		t.Fatalf("expected valid lookup just before custom ttl expiry, got %v", err)
+	}
+	// gone once past it, well short of the default 24h
+	if _, err := st.Lookup("tokTTL", time.Unix(entry.ExpiresAt+1, 0).UTC()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound past custom ttl expiry, got %v", err)
+	}
+}
+
 func TestGetByID(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
 	target := filepath.Join(t.TempDir(), "payload.bin")
@@ -73,7 +105,7 @@ func TestGetByID(t *testing.T) {
 	}
 	defer st.Close()
 
-	entry, err := st.Create("tokShow", target)
+	entry, err := st.Create("tokShow", target, TokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +142,11 @@ func TestListActiveAndRevoke(t *testing.T) {
 	}
 	defer st.Close()
 
-	a, err := st.Create("tokA", target)
+	a, err := st.Create("tokA", target, TokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := st.Create("tokB", target)
+	b, err := st.Create("tokB", target, TokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}

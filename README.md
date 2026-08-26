@@ -35,6 +35,9 @@ share --base-url https://share.example.com ./video.mp4
 `--base-url` を省略した場合は `ONESHARE_BASE_URL` 環境変数を見る。どちらも無い場合は
 `/dl/<token>/<filename>` のみ表示される(サーバー側の外部URLはCLIからは分からないため)。
 
+有効期限はデフォルト24時間だが、`--expire` で `1h` / `10m` / `90s` のように変更できる
+(Goの`time.ParseDuration`形式)。
+
 URL末尾に元のファイル名が入っているのは飾りではなく実用上の理由がある。`wget` は
 `Content-Disposition` ヘッダを標準では見ず、URLの最後のパス部分をそのまま保存ファイル名に
 するため、ファイル名をURLに含めておくことで `wget URL` を追加オプション無しでそのまま
