@@ -1,0 +1,9 @@
+start-note.md
+
+# build artifacts
+/bin/
+*.db
+*.db-journal
+
+# local config
+.env

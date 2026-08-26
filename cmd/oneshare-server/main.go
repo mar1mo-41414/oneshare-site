@@ -1,0 +1,99 @@
+// oneshare-server serves files registered by the "share" CLI at /dl/<token>
+// and periodically deletes expired token records. It never touches the
+// underlying files on disk — cleanup only ever removes DB rows.
+package main
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"git.markun.f5.si/markun/oneshare-site/internal/store"
+)
+
+const cleanupInterval = 10 * time.Minute
+
+func main() {
+	addr := envOr("ONESHARE_ADDR", "127.0.0.1:8787")
+	dbPath := os.Getenv("ONESHARE_DB")
+	if dbPath == "" {
+		p, err := store.DefaultPath()
+		if err != nil {
+			log.Fatalf("resolve default db path: %v", err)
+		}
+		dbPath = p
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	go cleanupLoop(st)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/dl/", func(w http.ResponseWriter, r *http.Request) {
+		handleDownload(w, r, st)
+	})
+
+	log.Printf("oneshare-server listening on %s (db: %s)", addr, dbPath)
+	if err := http.ListenAndServe(addr, mux); err != nil {
+		log.Fatalf("server error: %v", err)
+	}
+}
+
+func handleDownload(w http.ResponseWriter, r *http.Request, st *store.Store) {
+	token := strings.TrimPrefix(r.URL.Path, "/dl/")
+	if token == "" || strings.Contains(token, "/") {
+		http.NotFound(w, r)
+		return
+	}
+
+	entry, err := st.Lookup(token, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		log.Printf("lookup error: %v", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	f, err := os.Open(entry.FilePath)
+	if err != nil {
+		log.Printf("open file for token %s: %v", entry.Token, err)
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Disposition", `attachment; filename="`+entry.FileName+`"`)
+	http.ServeContent(w, r, entry.FileName, time.Unix(entry.CreatedAt, 0), f)
+}
+
+func cleanupLoop(st *store.Store) {
+	ticker := time.NewTicker(cleanupInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		n, err := st.DeleteExpired(time.Now().UTC())
+		if err != nil {
+			log.Printf("cleanup error: %v", err)
+			continue
+		}
+		if n > 0 {
+			log.Printf("cleanup: removed %d expired token(s)", n)
+		}
+	}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
