@@ -139,6 +139,18 @@ func cmdCreate(argv []string) {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
+	// Resolve any symlinks (in the final component or any parent directory)
+	// to the real underlying path before storing it. Without this, the DB
+	// would keep the symlink path itself, so retargeting the symlink after
+	// sharing (or a symlink that simply points somewhere the sharer didn't
+	// mean to expose) would silently change what the existing link serves.
+	// Resolving pins the share to the file that was actually intended, and
+	// os.Stat below then reports that file's own info, not the symlink's.
+	absPath, err = filepath.EvalSymlinks(absPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
 	info, err := os.Stat(absPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
