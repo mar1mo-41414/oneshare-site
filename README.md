@@ -47,7 +47,9 @@ loginctl enable-linger "$USER"   # ログアウト後も常駐させる場合
 
 環境変数:
 
-- `ONESHARE_ADDR` — listen アドレス (デフォルト `127.0.0.1:8787`)
+- `ONESHARE_ADDR` — listen アドレス (デフォルト `127.0.0.1:8787`)。Pangolin (nux2, 同一LAN) から
+  リバースプロキシする場合はLAN経由で到達できる必要があるため、`systemd/oneshare-server.service`
+  では `0.0.0.0:8787` に上書きしている
 - `ONESHARE_DB` — DB パスの明示指定 (省略時はデフォルトパス)
 
 ## 公開経路

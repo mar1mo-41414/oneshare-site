@@ -6,7 +6,7 @@ After=network.target
 Type=simple
 ExecStart=%h/.local/bin/oneshare-server
 Restart=on-failure
-Environment=ONESHARE_ADDR=127.0.0.1:8787
+Environment=ONESHARE_ADDR=0.0.0.0:8787
 
 [Install]
 WantedBy=default.target
