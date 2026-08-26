@@ -19,6 +19,7 @@ const TokenTTL = 24 * time.Hour
 var ErrNotFound = errors.New("token not found or expired")
 
 type Entry struct {
+	ID        int64 // short, stable per-row id used for `share revoke <id>`
 	Token     string
 	FilePath  string
 	FileName  string
@@ -56,20 +57,75 @@ func Open(path string) (*Store, error) {
 	// as separate processes hitting the same file concurrently.
 	db.SetMaxOpenConns(1)
 
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+
+	return &Store{db: db}, nil
+}
+
+// migrate brings an existing db up to the current schema, which adds a
+// short autoincrement id (used by `share revoke <id>`) on top of the
+// original token-keyed table. It is a no-op for a fresh or already-current db.
+func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS tokens (
-			token      TEXT PRIMARY KEY,
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			token      TEXT NOT NULL UNIQUE,
 			filepath   TEXT NOT NULL,
 			filename   TEXT NOT NULL,
 			created_at INTEGER NOT NULL,
 			expires_at INTEGER NOT NULL
 		)
 	`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
+		return fmt.Errorf("create schema: %w", err)
 	}
 
-	return &Store{db: db}, nil
+	rows, err := db.Query(`PRAGMA table_info(tokens)`)
+	if err != nil {
+		return fmt.Errorf("inspect schema: %w", err)
+	}
+	hasID := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("inspect schema: %w", err)
+		}
+		if name == "id" {
+			hasID = true
+		}
+	}
+	rows.Close()
+	if hasID {
+		return nil
+	}
+
+	// Pre-existing db from before the id column: migrate in place, oldest first.
+	stmts := []string{
+		`ALTER TABLE tokens RENAME TO tokens_old`,
+		`CREATE TABLE tokens (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			token      TEXT NOT NULL UNIQUE,
+			filepath   TEXT NOT NULL,
+			filename   TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO tokens (token, filepath, filename, created_at, expires_at)
+			SELECT token, filepath, filename, created_at, expires_at FROM tokens_old ORDER BY created_at`,
+		`DROP TABLE tokens_old`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate old schema: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -86,13 +142,18 @@ func (s *Store) Create(token, absFilePath string) (Entry, error) {
 		CreatedAt: now.Unix(),
 		ExpiresAt: now.Add(TokenTTL).Unix(),
 	}
-	_, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT INTO tokens (token, filepath, filename, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
 		e.Token, e.FilePath, e.FileName, e.CreatedAt, e.ExpiresAt,
 	)
 	if err != nil {
 		return Entry{}, fmt.Errorf("insert token: %w", err)
 	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Entry{}, fmt.Errorf("insert token: %w", err)
+	}
+	e.ID = id
 	return e, nil
 }
 
@@ -102,11 +163,11 @@ func (s *Store) Create(token, absFilePath string) (Entry, error) {
 // clocks/formats is a known source of off-by-timezone bugs.
 func (s *Store) Lookup(token string, now time.Time) (Entry, error) {
 	row := s.db.QueryRow(
-		`SELECT token, filepath, filename, created_at, expires_at FROM tokens WHERE token = ?`,
+		`SELECT id, token, filepath, filename, created_at, expires_at FROM tokens WHERE token = ?`,
 		token,
 	)
 	var e Entry
-	if err := row.Scan(&e.Token, &e.FilePath, &e.FileName, &e.CreatedAt, &e.ExpiresAt); err != nil {
+	if err := row.Scan(&e.ID, &e.Token, &e.FilePath, &e.FileName, &e.CreatedAt, &e.ExpiresAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Entry{}, ErrNotFound
 		}
@@ -116,6 +177,42 @@ func (s *Store) Lookup(token string, now time.Time) (Entry, error) {
 		return Entry{}, ErrNotFound
 	}
 	return e, nil
+}
+
+// ListActive returns all not-yet-expired entries, oldest first.
+func (s *Store) ListActive(now time.Time) ([]Entry, error) {
+	rows, err := s.db.Query(
+		`SELECT id, token, filepath, filename, created_at, expires_at FROM tokens WHERE expires_at > ? ORDER BY id`,
+		now.Unix(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active: %w", err)
+	}
+	defer rows.Close()
+
+	var entries []Entry
+	for rows.Next() {
+		var e Entry
+		if err := rows.Scan(&e.ID, &e.Token, &e.FilePath, &e.FileName, &e.CreatedAt, &e.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("list active: %w", err)
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+// Delete revokes a single token record by its short id, ahead of its natural
+// expiry. It never touches the underlying file. Reports whether a row existed.
+func (s *Store) Delete(id int64) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM tokens WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("delete token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete token: %w", err)
+	}
+	return n > 0, nil
 }
 
 // DeleteExpired removes token records (never the underlying files) whose

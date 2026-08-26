@@ -1,11 +1,14 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestLifecycle(t *testing.T) {
@@ -54,5 +57,113 @@ func TestLifecycle(t *testing.T) {
 	}
 	if _, err := st.Lookup("tok1", time.Now().UTC()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected token gone after cleanup, got %v", err)
+	}
+}
+
+func TestListActiveAndRevoke(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
+	target := filepath.Join(t.TempDir(), "payload.bin")
+	if err := os.WriteFile(target, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	a, err := st.Create("tokA", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Create("tokB", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == 0 || b.ID == 0 || a.ID == b.ID {
+		t.Fatalf("expected distinct nonzero ids, got %d and %d", a.ID, b.ID)
+	}
+
+	active, err := st.ListActive(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("expected 2 active entries, got %d", len(active))
+	}
+
+	// revoke ahead of natural expiry, by id
+	found, err := st.Delete(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("expected Delete to report the row existed")
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("underlying file must survive revoke, stat error: %v", err)
+	}
+	if _, err := st.Lookup("tokA", time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected revoked token gone, got %v", err)
+	}
+
+	// revoking again (or an id that never existed) reports not-found
+	found, err = st.Delete(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("expected Delete on an already-revoked id to report not found")
+	}
+
+	active, err = st.ListActive(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].ID != b.ID {
+		t.Fatalf("expected only id %d to remain active, got %+v", b.ID, active)
+	}
+}
+
+func TestMigrateFromLegacySchema(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE tokens (
+			token      TEXT PRIMARY KEY,
+			filepath   TEXT NOT NULL,
+			filename   TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL
+		)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Unix()
+	if _, err := db.Exec(
+		`INSERT INTO tokens (token, filepath, filename, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		"legacy-tok", "/tmp/legacy.bin", "legacy.bin", now, now+86400,
+	); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("expected legacy db to migrate cleanly, got %v", err)
+	}
+	defer st.Close()
+
+	e, err := st.Lookup("legacy-tok", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("expected migrated row to remain lookupable, got %v", err)
+	}
+	if e.ID == 0 {
+		t.Fatal("expected migrated row to have a nonzero id assigned")
 	}
 }

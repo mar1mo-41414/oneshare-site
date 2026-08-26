@@ -27,11 +27,27 @@ go build -o ~/.local/bin/oneshare-server ./cmd/oneshare-server
 ```bash
 share --base-url https://share.example.com ./video.mp4
 # => https://share.example.com/dl/<uuid>
+# => id: 1                        (stderr, revoke時に使う番号)
 # => expires: 2026-08-27T01:10:07Z (stderr)
 ```
 
 `--base-url` を省略した場合は `ONESHARE_BASE_URL` 環境変数を見る。どちらも無い場合は
 `/dl/<token>` のみ表示される (サーバー側の外部URLはCLIからは分からないため)。
+
+### 共有中の一覧・即時失効
+
+```bash
+share list
+# ID  EXPIRES                  PATH                    TOKEN
+# 1   2026-08-27 10:24:56 JST  /home/markun/video.mp4  fc4e940d-...
+
+share revoke 1
+# => revoked id 1
+```
+
+- `list` は失効済みのものは表示しない (絶対パスで表示)
+- `revoke <id>` は24時間を待たずに即座にトークンレコードのみ削除する。実ファイルには触れない
+- `--db` はどちらのサブコマンドでも位置引数の前後どちらに書いても良い
 
 ## サーバーの常駐 (systemd --user)
 

@@ -1,6 +1,6 @@
-// share issues a time-limited public download link for an already-existing
-// local file. It only ever writes a token record — it never copies, moves,
-// or deletes the file itself.
+// share issues, lists, and revokes time-limited public download links for
+// already-existing local files. It only ever writes token records — it
+// never copies, moves, or deletes the files themselves.
 package main
 
 import (
@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"text/tabwriter"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,13 +18,103 @@ import (
 )
 
 func main() {
-	dbPath := flag.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
-	baseURL := flag.String("base-url", os.Getenv("ONESHARE_BASE_URL"), "public base URL the server is reachable at (e.g. https://share.example.com); can also be set via ONESHARE_BASE_URL")
-	flag.Parse()
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(1)
+	}
 
-	args := flag.Args()
+	switch os.Args[1] {
+	case "list":
+		cmdList(os.Args[2:])
+	case "revoke":
+		cmdRevoke(os.Args[2:])
+	case "-h", "--help":
+		usage()
+	default:
+		cmdCreate(os.Args[1:])
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage:
+  share <file> [--base-url URL] [--db PATH]   issue a share link for <file>
+  share list [--db PATH]                      list currently active shares (absolute paths)
+  share revoke <id> [--db PATH]                revoke a share immediately, by id from "share list"`)
+}
+
+// reorder moves any --flag / --flag=value / --flag value pairs matching a
+// name in flagNames to the front, leaving the rest as trailing positional
+// args. This lets `flag.FlagSet.Parse` handle flags regardless of whether
+// the user wrote them before or after positional args (e.g. both
+// `revoke --db x 3` and `revoke 3 --db x` work), since flag.Parse itself
+// stops recognizing flags after the first positional argument.
+func reorder(argv []string, flagNames map[string]bool) []string {
+	var flags, positional []string
+	for i := 0; i < len(argv); i++ {
+		a := argv[i]
+		name, hasEq, _ := cutFlagName(a)
+		if !flagNames[name] {
+			positional = append(positional, a)
+			continue
+		}
+		if hasEq {
+			flags = append(flags, a)
+			continue
+		}
+		flags = append(flags, a)
+		if i+1 < len(argv) {
+			flags = append(flags, argv[i+1])
+			i++
+		}
+	}
+	return append(flags, positional...)
+}
+
+// cutFlagName extracts the flag name (without leading dashes) from a token
+// like "--db", "-db", or "--db=path", along with whether it used "=" form.
+func cutFlagName(a string) (name string, hasEq bool, ok bool) {
+	if len(a) < 2 || a[0] != '-' {
+		return "", false, false
+	}
+	a = a[1:]
+	if len(a) > 0 && a[0] == '-' {
+		a = a[1:]
+	}
+	for i, c := range a {
+		if c == '=' {
+			return a[:i], true, true
+		}
+	}
+	return a, false, true
+}
+
+func openStore(dbPath string) *store.Store {
+	path := dbPath
+	if path == "" {
+		p, err := store.DefaultPath()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		path = p
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	return st
+}
+
+func cmdCreate(argv []string) {
+	fs := flag.NewFlagSet("share", flag.ExitOnError)
+	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
+	baseURL := fs.String("base-url", os.Getenv("ONESHARE_BASE_URL"), "public base URL the server is reachable at (e.g. https://share.example.com); can also be set via ONESHARE_BASE_URL")
+	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true}))
+
+	args := fs.Args()
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: share <file>")
+		usage()
 		os.Exit(1)
 	}
 
@@ -41,20 +133,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	path := *dbPath
-	if path == "" {
-		path, err = store.DefaultPath()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
-		}
-	}
-
-	st, err := store.Open(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
+	st := openStore(*dbPath)
 	defer st.Close()
 
 	token := uuid.NewString()
@@ -70,7 +149,65 @@ func main() {
 		fmt.Printf("/dl/%s\n", entry.Token)
 		fmt.Fprintln(os.Stderr, "note: no base URL configured; pass --base-url or set ONESHARE_BASE_URL to print the full public link")
 	}
+	fmt.Fprintf(os.Stderr, "id: %d\n", entry.ID)
 	fmt.Fprintf(os.Stderr, "expires: %s\n", unixToRFC3339(entry.ExpiresAt))
+}
+
+func cmdList(argv []string) {
+	fs := flag.NewFlagSet("share list", flag.ExitOnError)
+	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
+	fs.Parse(reorder(argv, map[string]bool{"db": true}))
+
+	st := openStore(*dbPath)
+	defer st.Close()
+
+	entries, err := st.ListActive(time.Now().UTC())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	if len(entries) == 0 {
+		fmt.Println("no active shares")
+		return
+	}
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tEXPIRES\tPATH\tTOKEN")
+	for _, e := range entries {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", e.ID, unixToLocal(e.ExpiresAt), e.FilePath, e.Token)
+	}
+	tw.Flush()
+}
+
+func cmdRevoke(argv []string) {
+	fs := flag.NewFlagSet("share revoke", flag.ExitOnError)
+	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
+	fs.Parse(reorder(argv, map[string]bool{"db": true}))
+
+	args := fs.Args()
+	if len(args) != 1 {
+		usage()
+		os.Exit(1)
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: invalid id %q (see `share list` for valid ids)\n", args[0])
+		os.Exit(1)
+	}
+
+	st := openStore(*dbPath)
+	defer st.Close()
+
+	found, err := st.Delete(id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	if !found {
+		fmt.Fprintf(os.Stderr, "error: id %d not found (already expired/revoked, or invalid)\n", id)
+		os.Exit(1)
+	}
+	fmt.Printf("revoked id %d\n", id)
 }
 
 func trimSlash(s string) string {
@@ -82,4 +219,8 @@ func trimSlash(s string) string {
 
 func unixToRFC3339(sec int64) string {
 	return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+}
+
+func unixToLocal(sec int64) string {
+	return time.Unix(sec, 0).Local().Format("2006-01-02 15:04:05 MST")
 }
