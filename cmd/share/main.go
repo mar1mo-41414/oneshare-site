@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -29,6 +30,8 @@ func main() {
 		cmdList(os.Args[2:])
 	case "revoke":
 		cmdRevoke(os.Args[2:])
+	case "show":
+		cmdShow(os.Args[2:])
 	case "-h", "--help":
 		usage()
 	default:
@@ -40,7 +43,14 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   share <file> [--base-url URL] [--db PATH]   issue a share link for <file>
   share list [--db PATH]                      list currently active shares (absolute paths)
+  share show <id> [--base-url URL] [--db PATH] reprint the URL for an id from "share list"
   share revoke <id> [--db PATH]                revoke a share immediately, by id from "share list"`)
+}
+
+// dlPath builds the /dl/<token>/<filename> path for an entry. The trailing
+// filename is display-only (see cmdCreate for why); the token alone authorizes.
+func dlPath(e store.Entry) string {
+	return fmt.Sprintf("/dl/%s/%s", e.Token, url.PathEscape(e.FileName))
 }
 
 // reorder moves any --flag / --flag=value / --flag value pairs matching a
@@ -144,15 +154,54 @@ func cmdCreate(argv []string) {
 		os.Exit(1)
 	}
 
-	dlPath := fmt.Sprintf("/dl/%s/%s", entry.Token, url.PathEscape(entry.FileName))
-	if *baseURL != "" {
-		fmt.Printf("%s%s\n", trimSlash(*baseURL), dlPath)
-	} else {
-		fmt.Println(dlPath)
-		fmt.Fprintln(os.Stderr, "note: no base URL configured; pass --base-url or set ONESHARE_BASE_URL to print the full public link")
-	}
+	printLink(entry, *baseURL)
 	fmt.Fprintf(os.Stderr, "id: %d\n", entry.ID)
 	fmt.Fprintf(os.Stderr, "expires: %s\n", unixToRFC3339(entry.ExpiresAt))
+}
+
+// printLink prints the share URL (or bare /dl/ path if no base URL is known)
+// for entry to stdout, matching cmdCreate's output so `share show` reprints
+// exactly what `share <file>` originally printed.
+func printLink(e store.Entry, baseURL string) {
+	if baseURL != "" {
+		fmt.Printf("%s%s\n", trimSlash(baseURL), dlPath(e))
+	} else {
+		fmt.Println(dlPath(e))
+		fmt.Fprintln(os.Stderr, "note: no base URL configured; pass --base-url or set ONESHARE_BASE_URL to print the full public link")
+	}
+}
+
+func cmdShow(argv []string) {
+	fs := flag.NewFlagSet("share show", flag.ExitOnError)
+	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
+	baseURL := fs.String("base-url", os.Getenv("ONESHARE_BASE_URL"), "public base URL the server is reachable at (e.g. https://share.example.com); can also be set via ONESHARE_BASE_URL")
+	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true}))
+
+	args := fs.Args()
+	if len(args) != 1 {
+		usage()
+		os.Exit(1)
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: invalid id %q (see `share list` for valid ids)\n", args[0])
+		os.Exit(1)
+	}
+
+	st := openStore(*dbPath)
+	defer st.Close()
+
+	entry, err := st.GetByID(id, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fmt.Fprintf(os.Stderr, "error: id %d not found (expired, revoked, or invalid)\n", id)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	printLink(entry, *baseURL)
 }
 
 func cmdList(argv []string) {

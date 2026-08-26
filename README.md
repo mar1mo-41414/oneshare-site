@@ -40,20 +40,24 @@ URL末尾に元のファイル名が入っているのは飾りではなく実�
 するため、ファイル名をURLに含めておくことで `wget URL` を追加オプション無しでそのまま
 実行しても正しいファイル名で保存される(`/dl/<token>` だけの旧形式URLも引き続き有効)。
 
-### 共有中の一覧・即時失効
+### 共有中の一覧・URLの再表示・即時失効
 
 ```bash
 share list
 # ID  EXPIRES                  PATH                    TOKEN
 # 1   2026-08-27 10:24:56 JST  /home/user/video.mp4    fc4e940d-...
 
+share show 1 --base-url https://share.example.com
+# => https://share.example.com/dl/fc4e940d-.../video.mp4
+
 share revoke 1
 # => revoked id 1
 ```
 
 - `list` は失効済みのものは表示しない(絶対パスで表示)
+- `show <id>` は`list`のIDを指定してURLだけを再表示する(発行時の出力をもう一度見たい時に)
 - `revoke <id>` は24時間を待たずに即座にトークンレコードのみ削除する。実ファイルには触れない
-- `--db` はどちらのサブコマンドでも位置引数の前後どちらに書いても良い
+- `--db` / `--base-url` はどのサブコマンドでも位置引数の前後どちらに書いても良い
 
 ## サーバーの起動
 

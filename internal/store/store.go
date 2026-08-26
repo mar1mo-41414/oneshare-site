@@ -179,6 +179,26 @@ func (s *Store) Lookup(token string, now time.Time) (Entry, error) {
 	return e, nil
 }
 
+// GetByID returns the entry for id if it exists and has not expired, for
+// `share show <id>` to reprint a previously issued link.
+func (s *Store) GetByID(id int64, now time.Time) (Entry, error) {
+	row := s.db.QueryRow(
+		`SELECT id, token, filepath, filename, created_at, expires_at FROM tokens WHERE id = ?`,
+		id,
+	)
+	var e Entry
+	if err := row.Scan(&e.ID, &e.Token, &e.FilePath, &e.FileName, &e.CreatedAt, &e.ExpiresAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Entry{}, ErrNotFound
+		}
+		return Entry{}, fmt.Errorf("get by id: %w", err)
+	}
+	if now.Unix() >= e.ExpiresAt {
+		return Entry{}, ErrNotFound
+	}
+	return e, nil
+}
+
 // ListActive returns all not-yet-expired entries, oldest first.
 func (s *Store) ListActive(now time.Time) ([]Entry, error) {
 	rows, err := s.db.Query(

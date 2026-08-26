@@ -60,6 +60,43 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 
+func TestGetByID(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
+	target := filepath.Join(t.TempDir(), "payload.bin")
+	if err := os.WriteFile(target, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	entry, err := st.Create("tokShow", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.GetByID(entry.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("expected valid GetByID, got %v", err)
+	}
+	if got.Token != entry.Token {
+		t.Fatalf("expected token %q, got %q", entry.Token, got.Token)
+	}
+
+	// past expiry, GetByID must report not-found just like Lookup does
+	if _, err := st.GetByID(entry.ID, time.Unix(entry.ExpiresAt+1, 0).UTC()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound past expiry, got %v", err)
+	}
+
+	// unknown id
+	if _, err := st.GetByID(entry.ID+999, time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown id, got %v", err)
+	}
+}
+
 func TestListActiveAndRevoke(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "oneshare.db")
 	target := filepath.Join(t.TempDir(), "payload.bin")
