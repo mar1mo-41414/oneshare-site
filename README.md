@@ -38,6 +38,14 @@ share --base-url https://share.example.com ./video.mp4
 有効期限はデフォルト24時間だが、`--expire` で `1h` / `10m` / `90s` のように変更できる
 (Goの`time.ParseDuration`形式)。
 
+トークンはデフォルトでUUID v4(36文字)だが、`--short` を付けると10文字のランダムな
+英数字(base62、約59.5ビットのエントロピー)になり、URLがその分短くなる。
+
+```bash
+share --short --base-url https://share.example.com ./video.mp4
+# => https://share.example.com/dl/1Ho6v290ST/video.mp4
+```
+
 URL末尾に元のファイル名が入っているのは飾りではなく実用上の理由がある。`wget` は
 `Content-Disposition` ヘッダを標準では見ず、URLの最後のパス部分をそのまま保存ファイル名に
 するため、ファイル名をURLに含めておくことで `wget URL` を追加オプション無しでそのまま

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,38 @@ import (
 
 	"github.com/mar1mo-41414/oneshare-site/internal/store"
 )
+
+// shortTokenAlphabet and shortTokenLen back `--short`: a shorter alternative
+// to the default UUID v4 token. 10 base62 characters is ~59.5 bits of
+// entropy (62^10 possibilities) — far more than enough to resist guessing
+// for a link that expires within a day or so, while being much shorter to
+// read/type/paste than a 36-character UUID.
+const (
+	shortTokenAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	shortTokenLen      = 10
+)
+
+// shortToken generates a cryptographically random token of n characters
+// from shortTokenAlphabet, using rejection sampling so every character is
+// uniformly distributed (a plain `b % len(alphabet)` would be slightly
+// biased toward the low end of the alphabet since 256 isn't a multiple of 62).
+func shortToken(n int) (string, error) {
+	alphabetLen := len(shortTokenAlphabet)
+	cutoff := 256 - (256 % alphabetLen)
+	out := make([]byte, n)
+	buf := make([]byte, 1)
+	for i := 0; i < n; {
+		if _, err := rand.Read(buf); err != nil {
+			return "", fmt.Errorf("generate short token: %w", err)
+		}
+		if int(buf[0]) >= cutoff {
+			continue // reject to avoid modulo bias, try again
+		}
+		out[i] = shortTokenAlphabet[int(buf[0])%alphabetLen]
+		i++
+	}
+	return string(out), nil
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -41,7 +74,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  share <file> [--base-url URL] [--expire DUR] [--db PATH]   issue a share link for <file> (DUR e.g. 1h, 10m, 90s; default 24h)
+  share <file> [--base-url URL] [--expire DUR] [--short] [--db PATH]   issue a share link for <file> (DUR e.g. 1h, 10m, 90s; default 24h; --short for a 10-char token instead of a UUID)
   share list [--db PATH]                      list currently active shares (absolute paths)
   share show <id> [--base-url URL] [--db PATH] reprint the URL for an id from "share list"
   share revoke <id> [--db PATH]                revoke a share immediately, by id from "share list"`)
@@ -59,20 +92,26 @@ func dlPath(e store.Entry) string {
 // the user wrote them before or after positional args (e.g. both
 // `revoke --db x 3` and `revoke 3 --db x` work), since flag.Parse itself
 // stops recognizing flags after the first positional argument.
+//
+// flagNames maps each recognized flag name to whether it takes a following
+// value (true, e.g. --db PATH) or is a standalone boolean (false, e.g.
+// --short) — a boolean flag must not swallow the next argument as its value,
+// since flag.Parse would otherwise misread `--short file.txt` as --short
+// having the value "file.txt" and leave no positional argument at all.
 func reorder(argv []string, flagNames map[string]bool) []string {
 	var flags, positional []string
 	for i := 0; i < len(argv); i++ {
 		a := argv[i]
-		name, hasEq, _ := cutFlagName(a)
-		if !flagNames[name] {
+		name, hasEq, isFlagShaped := cutFlagName(a)
+		takesValue, known := flagNames[name]
+		if !isFlagShaped || !known {
 			positional = append(positional, a)
 			continue
 		}
-		if hasEq {
-			flags = append(flags, a)
+		flags = append(flags, a)
+		if hasEq || !takesValue {
 			continue
 		}
-		flags = append(flags, a)
 		if i+1 < len(argv) {
 			flags = append(flags, argv[i+1])
 			i++
@@ -122,7 +161,8 @@ func cmdCreate(argv []string) {
 	dbPath := fs.String("db", "", "path to the oneshare sqlite db (default: $XDG_DATA_HOME/oneshare/oneshare.db)")
 	baseURL := fs.String("base-url", os.Getenv("ONESHARE_BASE_URL"), "public base URL the server is reachable at (e.g. https://share.example.com); can also be set via ONESHARE_BASE_URL")
 	expire := fs.Duration("expire", store.TokenTTL, "how long the link stays valid, e.g. 1h, 10m, 90s (default 24h)")
-	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true, "expire": true}))
+	short := fs.Bool("short", false, "issue a shorter token (10 random base62 chars, ~59.5 bits) instead of a full UUID v4")
+	fs.Parse(reorder(argv, map[string]bool{"db": true, "base-url": true, "expire": true, "short": false}))
 
 	args := fs.Args()
 	if len(args) != 1 {
@@ -168,10 +208,19 @@ func cmdCreate(argv []string) {
 		os.Exit(1)
 	}
 
+	token := uuid.NewString()
+	if *short {
+		t, err := shortToken(shortTokenLen)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		token = t
+	}
+
 	st := openStore(*dbPath)
 	defer st.Close()
 
-	token := uuid.NewString()
 	entry, err := st.Create(token, absPath, *expire)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
